@@ -1,0 +1,139 @@
+# Устанавливаем библиотеки
+!pip install feedparser requests -q
+
+import feedparser
+import requests
+from datetime import datetime, timedelta
+import time
+import urllib3
+
+# Отключаем назойливые красные предупреждения о SSL-сертификатах
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# ==========================================
+# БЛОК ДЛЯ ВСТАВКИ САЙТОВ
+# Вставляй сюда сайты или прямые ссылки на RSS. Каждый сайт с новой строки.
+# ==========================================
+SITES_INPUT = """
+https://nversia.ru/rss
+https://saratovnews.ru/rss
+https://riasar.ru/rss
+https://saratov.kp.ru/daily/rss/
+https://saratov.mk.ru/rss/
+https://saratov.aif.ru/rss/all.php
+https://saratov24.tv/rss
+https://4vl.ru/rss
+https://vzglyad-saratov.ru/rss
+https://saratov.bezformata.com/rss/
+"""
+
+# Очищаем список от пустых строк
+sites_to_parse = [s.strip() for s in SITES_INPUT.strip().split('\n') if s.strip()]
+
+# 1. НАСТРОЙКА ФИЛЬТРОВ
+print(f"--- Настройка парсера для {len(sites_to_parse)} сайтов ---")
+tags_input = input("Введите теги (ключевые слова) через запятую: ")
+tags = [tag.strip().lower() for tag in tags_input.split(',') if tag.strip()]
+
+print("\nВыберите временной промежуток:")
+print("1 - за последний день")
+print("2 - за последнюю неделю")
+print("3 - за последний месяц")
+period_choice = input("Введите цифру (1, 2 или 3): ")
+
+# 2. ОПРЕДЕЛЕНИЕ ДАТЫ
+now = datetime.now()
+if period_choice == '1':
+    time_threshold = now - timedelta(days=1)
+elif period_choice == '2':
+    time_threshold = now - timedelta(weeks=1)
+elif period_choice == '3':
+    time_threshold = now - timedelta(days=30)
+else:
+    print("Неверный выбор, по умолчанию взят 1 день.")
+    time_threshold = now - timedelta(days=1)
+
+# Маскировка под браузер
+headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+}
+
+# 3. СБОР НОВОСТЕЙ
+found_news = []
+failed_sites = []
+
+print(f"\nНачинаю сбор новостей...")
+
+for site_url in sites_to_parse:
+    if not site_url.startswith('http'):
+        site_url = 'https://' + site_url
+        
+    source_name = site_url.split('//')[-1].split('/')[0].replace('www.', '')
+    
+    # Выводим прогресс, чтобы было видно, что скрипт не завис
+    print(f"Парсинг: {source_name}...", end=" ")
+    
+    try:
+        response = requests.get(site_url, headers=headers, timeout=15, verify=False)
+        feed = feedparser.parse(response.content)
+        
+        if feed.bozo and not feed.entries:
+            print("Нет RSS")
+            failed_sites.append(source_name)
+            continue
+            
+        count_added = 0
+        for entry in feed.entries:
+            if not hasattr(entry, 'published_parsed') or entry.published_parsed is None:
+                continue
+                
+            pub_date = datetime.fromtimestamp(time.mktime(entry.published_parsed))
+            
+            if pub_date >= time_threshold:
+                title = entry.title if hasattr(entry, 'title') else ""
+                summary = entry.summary if hasattr(entry, 'summary') else ""
+                link = entry.link if hasattr(entry, 'link') else ""
+                
+                text_to_search = f"{title} {summary}".lower()
+                
+                if any(tag in text_to_search for tag in tags):
+                    found_news.append({
+                        'source': source_name,
+                        'title': title,
+                        'link': link,
+                        'date': pub_date.strftime('%Y-%m-%d %H:%M'),
+                        'summary': summary
+                    })
+                    count_added += 1
+        
+        print(f"ОК (найдено: {count_added})")
+                    
+    except Exception as e:
+        print("Ошибка")
+        failed_sites.append(source_name)
+        
+    time.sleep(0.5) # Пауза против бана
+
+# 4. ВЫВОД РЕЗУЛЬТАТОВ
+print(f"\n{'='*50}")
+print(f"Сбор завершен! Найдено новостей: {len(found_news)}")
+if failed_sites:
+    print(f"Не удалось спарсить (нет RSS или защита): {', '.join(failed_sites)}")
+print(f"{'='*50}\n")
+
+if not found_news:
+    print("По вашему запросу ничего не найдено.")
+else:
+    found_news.sort(key=lambda x: x['date'], reverse=True)
+    
+    for i, news in enumerate(found_news, 1):
+        print(f"--- Новость {i} ---")
+        print(f"Источник: {news['source']}")
+        print(f"Дата: {news['date']}")
+        print(f"Заголовок: {news['title']}")
+        print(f"Ссылка: {news['link']}")
+        if len(news['summary']) > 200:
+            print(f"Описание: {news['summary'][:200]}...")
+        else:
+            print(f"Описание: {news['summary']}")
+        print("-" * 40)
