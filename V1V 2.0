@@ -1,0 +1,122 @@
+# Устанавливаем библиотеки (если еще не установлены)
+!pip install feedparser requests -q
+
+import feedparser
+import requests
+from datetime import datetime, timedelta
+import time
+import urllib3
+import urllib.parse
+import re
+
+# Отключаем назойливые красные предупреждения о SSL-сертификатах
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# 1. НАСТРОЙКА ФИЛЬТРОВ
+print("--- Настройка универсального парсера новостей ---")
+tags_input = input("Введите теги (ключевые слова) через запятую: ")
+tags = [tag.strip().lower() for tag in tags_input.split(',') if tag.strip()]
+
+print("\nВыберите временной промежуток:")
+print("1 - за последний день")
+print("2 - за последнюю неделю")
+print("3 - за последний месяц")
+period_choice = input("Введите цифру (1, 2 или 3): ")
+
+# 2. ОПРЕДЕЛЕНИЕ ДАТЫ И ФОРМИРОВАНИЕ ЗАПРОСА К GOOGLE NEWS
+now = datetime.now()
+if period_choice == '1':
+    time_threshold = now - timedelta(days=1)
+    google_when = "1d"
+elif period_choice == '2':
+    time_threshold = now - timedelta(weeks=1)
+    google_when = "7d"
+elif period_choice == '3':
+    time_threshold = now - timedelta(days=30)
+    google_when = "1m"
+else:
+    print("Неверный выбор, по умолчанию взят 1 день.")
+    time_threshold = now - timedelta(days=1)
+    google_when = "1d"
+
+# Склеиваем теги через пробел для поиска (в Гугле пробел означает И)
+search_query = " ".join(tags)
+# Кодируем запрос для безопасной вставки в URL
+encoded_query = urllib.parse.quote_plus(search_query)
+
+# Формируем URL для RSS Гугл Новостей (ищем по всему Рунету, сортируем по дате)
+RSS_URL = f"https://news.google.com/rss/search?q={encoded_query}+when:{google_when}&hl=ru&gl=RU&ceid=RU:ru"
+
+# Маскировка под браузер
+headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+}
+
+# 3. СБОР НОВОСТЕЙ
+found_news = []
+
+print(f"\nИщем по всему интернету: '{search_query}'...")
+try:
+    response = requests.get(RSS_URL, headers=headers, timeout=15, verify=False)
+    feed = feedparser.parse(response.content)
+
+    if not feed.entries:
+        print("По вашему запросу ничего не найдено.")
+    else:
+        for entry in feed.entries:
+            if not hasattr(entry, 'published_parsed') or entry.published_parsed is None:
+                continue
+
+            pub_date = datetime.fromtimestamp(time.mktime(entry.published_parsed))
+
+            # Дополнительная проверка даты на всякий случай
+            if pub_date >= time_threshold:
+                title = entry.title if hasattr(entry, 'title') else ""
+                summary = entry.summary if hasattr(entry, 'summary') else ""
+                
+                # Извлекаем прямую ссылку на источник (Гугл дает ссылку-редирект, мы вырезаем из неё оригинал)
+                link = entry.link if hasattr(entry, 'link') else ""
+                if "url=" in link:
+                    real_url = link.split("url=")[-1]
+                    link = urllib.parse.unquote(real_url)
+
+                # Очищаем текст от HTML-тегов (Гугл часто присылает теги в описании)
+                clean_text = re.sub('<[^<]+?>', '', f"{title} {summary}").lower()
+
+                # ==========================================
+                # МАГИЯ ТУТ: ИСПОЛЬЗУЕМ all ВМЕСТО any
+                # Теперь проверяется, что ВСЕ теги есть в тексте
+                # ==========================================
+                if all(tag in clean_text for tag in tags):
+                    found_news.append({
+                        'source': entry.source.title if hasattr(entry, 'source') and hasattr(entry.source, 'title') else "Неизвестный источник",
+                        'title': title,
+                        'link': link,
+                        'date': pub_date.strftime('%Y-%m-%d %H:%M'),
+                        'summary': re.sub('<[^<]+?>', '', summary) # Очищенное описание
+                    })
+
+except Exception as e:
+    print(f"Произошла ошибка при обращении к Google News: {e}")
+
+# 4. ВЫВОД РЕЗУЛЬТАТОВ
+print(f"\n{'='*50}")
+print(f"Сбор завершен! Найдено новостей: {len(found_news)}")
+print(f"{'='*50}\n")
+
+if not found_news:
+    print("Новостей, содержащих ВСЕ указанные теги одновременно, не найдено.")
+else:
+    found_news.sort(key=lambda x: x['date'], reverse=True)
+
+    for i, news in enumerate(found_news, 1):
+        print(f"--- Новость {i} ---")
+        print(f"Источник: {news['source']}")
+        print(f"Дата: {news['date']}")
+        print(f"Заголовок: {news['title']}")
+        print(f"Ссылка: {news['link']}")
+        if len(news['summary']) > 200:
+            print(f"Описание: {news['summary'][:200]}...")
+        else:
+            print(f"Описание: {news['summary']}")
+        print("-" * 40)
